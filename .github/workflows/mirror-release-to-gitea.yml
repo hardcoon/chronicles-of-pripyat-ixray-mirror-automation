@@ -178,23 +178,68 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
+          import io
           import json
           import os
+          import urllib.error
           import urllib.request
 
           token = os.environ.get("GITEA_TOKEN", "")
           if not token:
               raise SystemExit("Missing Gitea publication credential")
-          request = urllib.request.Request(
-              "https://gitea.com/api/v1/user",
-              headers={"Authorization": "token " + token,
-                       "User-Agent": "Hardcoon-Mirror-Account-Check"},
-          )
-          with urllib.request.urlopen(request, timeout=60) as response:
-              account = json.load(response)
-          if account.get("login") != "hardcoon":
-              raise SystemExit("Gitea publication account is not hardcoon")
-          print("Verified Gitea publication account: hardcoon")
+
+          api_root = "https://gitea.com/api/v1"
+          headers = {
+              "Authorization": "token " + token,
+              "User-Agent": "Hardcoon-Mirror-Account-Check",
+          }
+
+          def get_json(path):
+              request = urllib.request.Request(api_root + path, headers=headers)
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return json.load(response)
+
+          try:
+              account = get_json("/user")
+          except urllib.error.HTTPError as error:
+              error_body = error.read()
+              try:
+                  message = json.load(io.BytesIO(error_body)).get("message", "")
+              except (ValueError, AttributeError):
+                  message = ""
+              if error.code != 403 or "required=[read:user]" not in message:
+                  raise
+
+              # Repository-only PATs cannot read /user.  Prove the same
+              # Hardcoon identity through exclusive administrator access to
+              # Hardcoon's personal mirror repository instead.
+              public_account = get_json("/users/hardcoon")
+              repository = get_json(
+                  "/repos/hardcoon/chronicles-of-pripyat-ixray-downloads"
+              )
+              collaborators = get_json(
+                  "/repos/hardcoon/chronicles-of-pripyat-ixray-downloads/collaborators"
+              )
+              owner = repository.get("owner") or {}
+              permissions = repository.get("permissions") or {}
+              if not (
+                  public_account.get("login") == "hardcoon"
+                  and public_account.get("id") == owner.get("id")
+                  and owner.get("login") == "hardcoon"
+                  and permissions.get("admin") is True
+                  and collaborators == []
+              ):
+                  raise SystemExit(
+                      "Gitea repository credential is not exclusive Hardcoon admin"
+                  )
+              print(
+                  "Verified Gitea publication account: hardcoon "
+                  "(exclusive repository administrator)"
+              )
+          else:
+              if account.get("login") != "hardcoon":
+                  raise SystemExit("Gitea publication account is not hardcoon")
+              print("Verified Gitea publication account: hardcoon")
           PY
           operation="${INPUT_OPERATION:-mirror}"
           if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then

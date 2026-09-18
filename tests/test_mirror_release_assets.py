@@ -2396,6 +2396,14 @@ class WorkflowSafetyTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", plan_job)
         self.assertIn("github.ref == 'refs/heads/main'", write_job)
         self.assertIn("name: gitea-production", write_job)
+        self.assertIn('get_json("/user")', write_job)
+        self.assertIn('get_json("/users/hardcoon")', write_job)
+        self.assertIn(
+            '"/repos/hardcoon/chronicles-of-pripyat-ixray-downloads/collaborators"',
+            write_job,
+        )
+        self.assertIn('permissions.get("admin") is True', write_job)
+        self.assertIn("and collaborators == []", write_job)
         self.assertGreaterEqual(workflow.count("ref: ${{ github.sha }}"), 2)
         self.assertGreaterEqual(workflow.count("persist-credentials: false"), 2)
         self.assertNotIn("source_tag:", workflow)
