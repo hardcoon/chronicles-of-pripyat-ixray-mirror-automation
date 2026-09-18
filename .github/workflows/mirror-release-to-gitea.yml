@@ -177,6 +177,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ.get("GITEA_TOKEN", "")
+          if not token:
+              raise SystemExit("Missing Gitea publication credential")
+          request = urllib.request.Request(
+              "https://gitea.com/api/v1/user",
+              headers={"Authorization": "token " + token,
+                       "User-Agent": "Hardcoon-Mirror-Account-Check"},
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              account = json.load(response)
+          if account.get("login") != "hardcoon":
+              raise SystemExit("Gitea publication account is not hardcoon")
+          print("Verified Gitea publication account: hardcoon")
+          PY
           operation="${INPUT_OPERATION:-mirror}"
           if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then
             operation="mirror"
