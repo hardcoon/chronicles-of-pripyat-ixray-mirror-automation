@@ -194,8 +194,13 @@ jobs:
               "User-Agent": "Hardcoon-Mirror-Account-Check",
           }
 
-          def get_json(path):
-              request = urllib.request.Request(api_root + path, headers=headers)
+          def get_json(path, authorized=True):
+              request = urllib.request.Request(
+                  api_root + path,
+                  headers=headers if authorized else {
+                      "User-Agent": headers["User-Agent"]
+                  },
+              )
               with urllib.request.urlopen(request, timeout=60) as response:
                   return json.load(response)
 
@@ -213,7 +218,7 @@ jobs:
               # Repository-only PATs cannot read /user.  Prove the same
               # Hardcoon identity through exclusive administrator access to
               # Hardcoon's personal mirror repository instead.
-              public_account = get_json("/users/hardcoon")
+              public_account = get_json("/users/hardcoon", authorized=False)
               repository = get_json(
                   "/repos/hardcoon/chronicles-of-pripyat-ixray-downloads"
               )

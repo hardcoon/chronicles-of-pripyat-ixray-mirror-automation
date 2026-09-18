@@ -2397,7 +2397,9 @@ class WorkflowSafetyTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", write_job)
         self.assertIn("name: gitea-production", write_job)
         self.assertIn('get_json("/user")', write_job)
-        self.assertIn('get_json("/users/hardcoon")', write_job)
+        self.assertIn(
+            'get_json("/users/hardcoon", authorized=False)', write_job
+        )
         self.assertIn(
             '"/repos/hardcoon/chronicles-of-pripyat-ixray-downloads/collaborators"',
             write_job,
