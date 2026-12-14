@@ -1,0 +1,80 @@
+name: Mirror IX-Ray V2 distribution branches
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_plan_sha256:
+        description: "Leave empty to plan only; enter the reviewed plan SHA-256 to apply"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chronicles-of-pripyat-gitea-release-mirror
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event.repository.default_branch == 'main' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      sha256: ${{ steps.plan.outputs.sha256 }}
+    steps:
+      - name: Check out authorized automation commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Branch synchronizer tests
+        run: python -m unittest discover -s tests -p test_mirror_distribution_branches.py -v
+      - name: Plan refs and check archive readiness without credentials
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python mirror_distribution_branches.py --plan-out "$RUNNER_TEMP/ixray-v2-branch-plan.json" > "$RUNNER_TEMP/ixray-v2-branch-report.json"
+          python - "$RUNNER_TEMP/ixray-v2-branch-report.json" "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+          with open(sys.argv[1], encoding="utf-8") as file:
+              report = json.load(file)
+          sha = report["planSha256"]
+          assert re.fullmatch(r"[0-9a-f]{64}", sha)
+          print({"planSha256": sha, "source": report["source"], "targetBefore": report["targetBefore"],
+                 "operations": report["operations"], "blocked": report["releaseGate"]["blocked"]})
+          with open(sys.argv[2], "a", encoding="utf-8") as file:
+              file.write(f"sha256={sha}\n")
+          PY
+
+  apply:
+    needs: plan
+    if: inputs.approved_plan_sha256 != '' && inputs.approved_plan_sha256 == needs.plan.outputs.sha256
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - name: Check out the exact automation revision already tested
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Apply only the reviewed V2 branch plan
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          APPROVED_SHA: ${{ needs.plan.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python mirror_distribution_branches.py --apply-approved-sha256 "$APPROVED_SHA" > "$RUNNER_TEMP/ixray-v2-branch-apply.json"
+          python - "$RUNNER_TEMP/ixray-v2-branch-apply.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as file:
+              print(json.load(file)["published"])
+          PY

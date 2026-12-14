@@ -1,5 +1,37 @@
 # GitHub Release -> Gitea download mirror
 
+## V2 branch mirror (separate manual workflow)
+
+`mirror-distribution-branches.yml` mirrors only `engine-source`,
+`addons`, and `game-files`. The product repository's `main` is never a
+source or destination. The existing V1 Release workflow is separate and
+unchanged. This new workflow has no schedule and defaults to planning with
+no Gitea credentials and no writes.
+
+1. Run a plan and inspect the three source/target tips and any missing release
+   objects. Git packages, add-on archives, and legacy ZIPs stay in Releases;
+   this job does not upload, replace, or delete Release attachments.
+2. Before asking the branch mirror to apply, publish and verify the missing
+   assets on Gitea (in particular the launcher EXE and the exact immutable
+   Gitea bootstrap manifest). Compute a new plan once those assets are
+   ready. Existing certified bytes are reused; a new/changed asset is
+   anonymously hashed on apply. The selected attachment IDs and sizes are
+   checked again before the Git transaction. Do not switch the old Gitea
+   `manifest-dev.json` launcher offer before the new branches are live.
+   That last transition is deliberately outside this Git-only workflow.
+3. Use the reviewed plan SHA-256 on a manual dispatch from the trusted default
+   branch of **this automation repository**. Apply independently verifies
+   the `hardcoon` Gitea identity/permission and fresh Git refs, and makes
+   one atomic push. `game-files` can only fast-forward. The two known empty
+   target placeholders can be joined to the exact GitHub tree with explicit
+   two-parent Hardcoon bridge commits; arbitrary divergence is rejected.
+
+Local read-only equivalent (stdout contains the review digest):
+
+```text
+python mirror_distribution_branches.py --plan-out branch-mirror-plan.json
+```
+
 This directory is a standalone automation candidate. It is intentionally
 outside the game and the public product Git. Do not copy it into
 `Chronicles of Pripyat 4.26 IX-Ray` or package it with the game.
