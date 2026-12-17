@@ -290,7 +290,16 @@ def git(repo, *args, auth=None, ok=(0,), binary=False):
                            "http.followRedirects=false", *args], env=env, capture_output=True, timeout=1800)
     if proc.returncode not in ok:
         # Do not print transport output for authenticated commands.
-        diagnostic = "" if auth is not None else ": " + proc.stderr.decode(errors="replace")[-600:].strip()
+        err = proc.stderr.decode(errors="replace")
+        status = re.search(r"HTTP (?:[45][0-9]{2})\b", err, re.I)
+        if auth is None:
+            diagnostic = ": " + err[-600:].strip()
+        elif status:
+            diagnostic = ": " + status.group(0)
+        elif "does not support --atomic" in err:
+            diagnostic = ": target does not support --atomic"
+        else:
+            diagnostic = ""
         raise ValueError(f"Git {args[0]} failed ({proc.returncode}){diagnostic}")
     return proc.returncode, proc.stdout if binary else proc.stdout.decode().strip()
 
@@ -380,16 +389,43 @@ def make_plan(repo):
             "releaseGate": release_gate(source, target)}
 
 
+def require_gitea_owner(token):
+    need(re.fullmatch(r"[A-Za-z0-9._~-]+", token), "Gitea credential unavailable")
+    limited_identity = False
+    try:
+        me = commit_document("https://gitea.com/api/v1/user", token=token)
+    except urllib.error.HTTPError as error:
+        try:
+            message = json.loads(error.read()).get("message", "")
+        except (ValueError, AttributeError):
+            message = ""
+        if error.code != 403 or "required=[read:user]" not in message:
+            raise
+        # Equivalent to the established Release workflow's check for a
+        # repository-scoped token: don't relax permissions or copy credentials.
+        me = commit_document("https://gitea.com/api/v1/users/hardcoon")
+        limited_identity = True
+    repo_info = commit_document(GT_API, token=token)
+    need((me["login"], me["id"]) == ("hardcoon", 239339)
+         and (repo_info["owner"]["login"], repo_info["owner"]["id"]) == ("hardcoon", 239339)
+         and repo_info["full_name"] == "hardcoon/chronicles-of-pripyat-ixray-downloads"
+         and repo_info["permissions"]["push"], "Wrong Gitea account or no push rights")
+    if limited_identity:
+        collaborators = json.loads(read(f"{GT_API}/collaborators", token=token))
+        need(repo_info["permissions"].get("admin") is True and collaborators == [],
+             "Repository-only token is not proven to be exclusive Hardcoon admin")
+    return me
+
+
+def plan_bytes(plan):
+    return (json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+
+
 def apply(repo, plan):
     assets = plan["releaseGate"]
     need(not assets["blocked"], "Stage and verify the missing Gitea Release assets first")
     token = os.environ.get("GITEA_TOKEN", "")
-    need(re.fullmatch(r"[A-Za-z0-9._~-]+", token), "Gitea credential unavailable")
-    me = commit_document("https://gitea.com/api/v1/user", token=token)
-    repo_info = commit_document(GT_API, token=token)
-    need((me["login"], me["id"]) == ("hardcoon", 239339) and repo_info["owner"]["id"] == me["id"]
-         and repo_info["full_name"] == "hardcoon/chronicles-of-pripyat-ixray-downloads"
-         and repo_info["permissions"]["push"], "Wrong Gitea account or no push rights")
+    require_gitea_owner(token)
     for item in assets["verifyOnApply"]:
         verify_remote_asset(item)
     need(heads(repo, ORIGIN) == plan["source"] and heads(repo, TARGET) == plan["targetBefore"],
@@ -431,7 +467,7 @@ def main():
         repo = Path(path)
         git(repo, "init", "--bare", "--template=", "--initial-branch=parking")
         plan = make_plan(repo)
-        data = (json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+        data = plan_bytes(plan)
         digest = exact_sha(data)
         if args.plan_out:
             with args.plan_out.open("xb") as file:

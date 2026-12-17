@@ -5,12 +5,12 @@
 `mirror-distribution-branches.yml` mirrors only `engine-source`,
 `addons`, and `game-files`. The product repository's `main` is never a
 source or destination. The existing V1 Release workflow is separate and
-unchanged. This new workflow has no schedule and defaults to planning with
-no Gitea credentials and no writes.
+unchanged. The V2 workflow has no schedule and defaults to planning with
+no Gitea credentials and no writes. Applying uses the shared concurrency
+group and the protected `gitea-production` environment.
 
 1. Run a plan and inspect the three source/target tips and any missing release
-   objects. Git packages, add-on archives, and legacy ZIPs stay in Releases;
-   this job does not upload, replace, or delete Release attachments.
+   objects. Git packages, add-on archives, and legacy ZIPs stay in Releases.
 2. Before asking the branch mirror to apply, publish and verify the missing
    assets on Gitea (in particular the launcher EXE and the exact immutable
    Gitea bootstrap manifest). Compute a new plan once those assets are
@@ -18,13 +18,19 @@ no Gitea credentials and no writes.
    anonymously hashed on apply. The selected attachment IDs and sizes are
    checked again before the Git transaction. Do not switch the old Gitea
    `manifest-dev.json` launcher offer before the new branches are live.
-   That last transition is deliberately outside this Git-only workflow.
+   The standard V2 apply does not write Release attachments.
 3. Use the reviewed plan SHA-256 on a manual dispatch from the trusted default
    branch of **this automation repository**. Apply independently verifies
    the `hardcoon` Gitea identity/permission and fresh Git refs, and makes
    one atomic push. `game-files` can only fast-forward. The two known empty
    target placeholders can be joined to the exact GitHub tree with explicit
    two-parent Hardcoon bridge commits; arbitrary divergence is rejected.
+
+`activate_dev148` is the one-time dev.148 / launcher 1.7.3 cutover. It verifies
+the existing Gitea ZIP-base manifest and physical base asset inventory, stages
+the pinned bootstrap and launcher, switches the three refs, then updates only
+the legacy manifest's launcher pointer. Prior launcher and manifest attachment
+IDs are preserved under checkpoint names; no package is deleted.
 
 Local read-only equivalent (stdout contains the review digest):
 

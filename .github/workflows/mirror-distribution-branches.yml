@@ -7,6 +7,11 @@ on:
         description: "Leave empty to plan only; enter the reviewed plan SHA-256 to apply"
         required: false
         type: string
+      activate_dev148:
+        description: "One-time dev.148 cutover: stage the pinned bootstrap and launcher before applying"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -17,7 +22,10 @@ concurrency:
 
 jobs:
   plan:
-    if: github.event.repository.default_branch == 'main' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'hardcoon/chronicles-of-pripyat-ixray-mirror-automation' &&
+      github.actor == 'hardcoon' && github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -32,7 +40,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Branch synchronizer tests
-        run: python -m unittest discover -s tests -p test_mirror_distribution_branches.py -v
+        run: python -m unittest discover -s tests -v
       - name: Plan refs and check archive readiness without credentials
         id: plan
         shell: bash
@@ -53,9 +61,16 @@ jobs:
 
   apply:
     needs: plan
-    if: inputs.approved_plan_sha256 != '' && inputs.approved_plan_sha256 == needs.plan.outputs.sha256
+    if: >-
+      github.repository == 'hardcoon/chronicles-of-pripyat-ixray-mirror-automation' &&
+      github.actor == 'hardcoon' && github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      vars.GITEA_MIRROR_WRITE_ENABLED == 'true' &&
+      inputs.approved_plan_sha256 != '' && inputs.approved_plan_sha256 == needs.plan.outputs.sha256
     runs-on: ubuntu-latest
     timeout-minutes: 65
+    environment:
+      name: gitea-production
     steps:
       - name: Check out the exact automation revision already tested
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -69,12 +84,23 @@ jobs:
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           APPROVED_SHA: ${{ needs.plan.outputs.sha256 }}
+          ACTIVATE_DEV148: ${{ inputs.activate_dev148 }}
         shell: bash
         run: |
           set -euo pipefail
-          python mirror_distribution_branches.py --apply-approved-sha256 "$APPROVED_SHA" > "$RUNNER_TEMP/ixray-v2-branch-apply.json"
+          entry=mirror_distribution_branches.py
+          if [[ "$ACTIVATE_DEV148" == true ]]; then
+            entry=mirror_v2_cutover.py
+          fi
+          python -u "$entry" --apply-approved-sha256 "$APPROVED_SHA" | tee "$RUNNER_TEMP/ixray-v2-branch-apply.json"
           python - "$RUNNER_TEMP/ixray-v2-branch-apply.json" <<'PY'
           import json, sys
           with open(sys.argv[1], encoding="utf-8") as file:
               print(json.load(file)["published"])
           PY
+      - name: Save activation receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ixray-v2-branch-apply
+          path: ${{ runner.temp }}/ixray-v2-branch-apply.json
+          if-no-files-found: error

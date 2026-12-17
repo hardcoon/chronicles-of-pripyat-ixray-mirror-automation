@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -43,6 +44,23 @@ class MirrorDistributionTests(unittest.TestCase):
                 mirror.apply(Path("."), {"releaseGate": {"blocked": [{"name": "bootstrap.json"}]}})
             api.assert_not_called()
             git.assert_not_called()
+
+    def test_scoped_gitea_credential_requires_verified_exclusive_admin(self):
+        hardcoon = {"login": "hardcoon", "id": 239339}
+        repo = {"owner": hardcoon, "full_name": "hardcoon/chronicles-of-pripyat-ixray-downloads",
+                "permissions": {"push": True, "admin": True}}
+        for participants in ([], [{"login": "somebody-else"}]):
+            missing_scope = urllib.error.HTTPError(
+                "https://gitea.com/api/v1/user", 403, "permission", {},
+                io.BytesIO(b'{"message":"required=[read:user]"}'))
+            with patch.object(mirror, "commit_document", side_effect=[missing_scope, hardcoon, repo]) as api, \
+                    patch.object(mirror, "read", return_value=json.dumps(participants).encode()):
+                if participants:
+                    with self.assertRaisesRegex(ValueError, "exclusive Hardcoon admin"):
+                        mirror.require_gitea_owner("fixture")
+                else:
+                    self.assertEqual(mirror.require_gitea_owner("fixture"), hardcoon)
+                self.assertEqual(api.call_args_list[1].kwargs, {})
 
     def test_gitea_reports_one_full_asset_listing(self):
         items = [{"id": 11, "name": "one.bin", "size": 12}, {"id": 12, "name": "two.bin", "size": 8}]
@@ -107,22 +125,36 @@ class MirrorDistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             local = Path(path) / "local.git"
             target = Path(path) / "target.git"
-            for repo in (local, target):
+            source_repo = Path(path) / "source.git"
+            for repo in (local, target, source_repo):
                 repo.mkdir()
                 mirror.git(repo, "init", "--bare", "--template=", "--initial-branch=parking")
-            empty = mirror.git(local, "write-tree")[1]
             flags = ("-c", "user.name=Hardcoon", "-c", "user.email=hardcoon@users.noreply.github.com")
+            for setting in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+                mirror.git(source_repo, "config", setting, "true")
 
             def commit(label, parent=None):
-                args = ["commit-tree", empty, "-m", label]
+                content = Path(path) / "fixture"
+                content.write_bytes(label.encode())
+                blob = mirror.git(source_repo, "hash-object", "-w", str(content))[1]
+                mirror.git(source_repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},fixture.txt")
+                tree = mirror.git(source_repo, "write-tree")[1]
+                args = ["commit-tree", tree, "-m", label]
                 if parent:
                     args += ["-p", parent]
-                return mirror.git(local, *flags, *args)[1]
+                return mirror.git(source_repo, *flags, *args)[1]
 
             target_heads = {branch: commit("old " + branch) for branch in mirror.BRANCHES}
             sources = {branch: commit("upstream " + branch, target_heads[branch] if branch == "game-files" else None)
                        for branch in mirror.BRANCHES}
-            mirror.git(local, "push", str(target), *(f"{sha}:refs/heads/{name}" for name, sha in target_heads.items()))
+            mirror.git(source_repo, "push", str(target),
+                       *(f"{sha}:refs/heads/{name}" for name, sha in target_heads.items()))
+            mirror.git(local, "remote", "add", "source", source_repo.as_uri())
+            mirror.git(local, "config", "remote.source.promisor", "true")
+            for name, sha in sources.items():
+                mirror.git(source_repo, "update-ref", f"refs/heads/{name}", sha)
+            mirror.git(local, "-c", "protocol.version=2", "fetch", "--no-tags", "--filter=tree:0", "source",
+                       *(f"refs/heads/{name}:refs/source/{name}" for name in sources))
             plan = {"source": sources, "targetBefore": target_heads,
                     "operations": {"game-files": "fast-forward", "addons": "bridge", "engine-source": "bridge"},
                     "releaseGate": {"blocked": [], "verifyOnApply": [], "retained": []}}
@@ -151,6 +183,9 @@ class MirrorDistributionTests(unittest.TestCase):
             for branch in ("engine-source", "addons"):
                 self.assertEqual(real_git(target, "show", "-s", "--format=%P", result[branch])[1],
                                  f"{target_heads[branch]} {sources[branch]}")
+            for branch in mirror.BRANCHES:
+                self.assertEqual(real_git(target, "show", f"refs/heads/{branch}:fixture.txt")[1],
+                                 "upstream " + branch)
 
 
 if __name__ == "__main__":
