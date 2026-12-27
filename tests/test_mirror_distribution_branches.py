@@ -132,7 +132,16 @@ class MirrorDistributionTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     mirror.read(url)
                 get.assert_called_once_with(url, token=None)
-        for other in (root + mirror.CHANNEL, mirror.GH_RAW + "a" * 40 + "/" + name,
+        for document in (mirror.CHANNEL, mirror.INDEX):
+            pinned = root + document
+            api = f"{mirror.GT_API}/raw/{document}?ref=" + "a" * 40
+            with patch.object(mirror, "response", side_effect=[
+                    urllib.error.HTTPError(pinned, 502, "Bad Gateway", {}, None),
+                    io.BytesIO(b'{"schemaVersion": 2}')]) as get:
+                self.assertEqual(mirror.commit_document(pinned), {"schemaVersion": 2})
+                self.assertEqual(get.call_args_list, [call(pinned, token=None), call(api, token=None)])
+        for other in (root + "manifest-dev.json", root + mirror.INDEX + "/other",
+                      mirror.GH_RAW + "a" * 40 + "/" + name,
                       mirror.GITEA + "/raw/branch/game-files/" + name, url + "?ref=main",
                       root + "../" + name, root + "other.json"):
             with patch.object(mirror, "response", side_effect=TimeoutError()) as get, \

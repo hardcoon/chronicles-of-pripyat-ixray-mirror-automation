@@ -29,7 +29,10 @@ BASE_TAG, ADDON_TAG = "dev-channel", "chronicles_addon"
 CHANNEL, INDEX = "manifest-dev-v2.json", "chronicles_addon/index.json"
 HASH = re.compile(r"[0-9a-f]{64}")
 OID = re.compile(r"[0-9a-f]{40}")
-GITEA_SNAPSHOT = re.compile(re.escape(GITEA) + r"/raw/commit/([0-9a-f]{40})/(snapshot-[0-9a-f]{64}\.json)")
+GITEA_METADATA = re.compile(
+    re.escape(GITEA) + r"/raw/commit/([0-9a-f]{40})/"
+    + rf"(snapshot-{HASH.pattern}\.json|{re.escape(CHANNEL)}|{re.escape(INDEX)})"
+)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
 DEV_VERSION = re.compile(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}-dev\.([1-9][0-9]*)")
 
@@ -86,14 +89,14 @@ def read(url, *, limit=64 * 1024**2, optional=False, token=None):
 
 
 def retry_public_read(url, limit, optional):
-    # Gitea's web raw endpoint can return 502 for large historical snapshots.
+    # Gitea's web raw endpoint can return 502 even for the channel and catalog.
     # Only retry this exact repository and immutable path via its public API.
-    match = GITEA_SNAPSHOT.fullmatch(url)
+    match = GITEA_METADATA.fullmatch(url)
     if match and not optional:
         commit, name = match.groups()
-        print(f"Retrying Gitea snapshot via API: {commit}/{name}", file=sys.stderr)
-        # This URL cannot match GITEA_SNAPSHOT. Size and SHA-256 are checked
-        # by commit_document for both transports before parsing the bytes.
+        print(f"Retrying Gitea metadata via API: {commit}/{name}", file=sys.stderr)
+        # This URL cannot match GITEA_METADATA. Both routes use the same
+        # document validation, including snapshot size and SHA-256 checks.
         return read(f"{GT_API}/raw/{name}?ref={commit}", limit=limit)
     return curl_public_read(url, limit, optional)
 
