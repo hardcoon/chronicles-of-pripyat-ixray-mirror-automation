@@ -1,10 +1,11 @@
+import http.client
 import io
 import json
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import mirror_distribution_branches as mirror
 
@@ -79,6 +80,71 @@ class MirrorDistributionTests(unittest.TestCase):
             with self.assertRaises(urllib.error.URLError):
                 mirror.read(url, token="NeverForward")
             self.assertEqual(safe.call_count, 1)
+
+    def test_anonymous_pinned_snapshot_retries_only_transport_failures(self):
+        commit = "1" * 40
+        root = f"{mirror.GITEA}/raw/commit/{commit}/"
+        doc = {"version": "2026.12.23-dev.152", "contentHash": self.b, "filesFromGit": True,
+               "sourceCommit": "2" * 40, "assets": [{"assetName": "part.bin", "size": 6, "sha256": self.a}]}
+        data = json.dumps(doc).encode()
+        sha = mirror.exact_sha(data)
+        name = f"snapshot-{sha}.json"
+        ref = {"assetName": name, "size": len(data), "sha256": sha,
+               "version": doc["version"], "contentHash": doc["contentHash"]}
+        channel = {"schemaVersion": 2, "snapshot": ref}
+        raw = root + name
+        api = f"{mirror.GT_API}/raw/{name}?ref={commit}"
+        with patch.object(mirror, "response", return_value=io.BytesIO(data)) as get:
+            normal = mirror.snapshot_assets(channel, root)
+            get.assert_called_once_with(raw, token=None)
+        for error in (urllib.error.HTTPError(raw, 502, "Bad Gateway", {}, None),
+                      TimeoutError(), http.client.IncompleteRead(b"short")):
+            with self.subTest(error=error), patch.object(mirror, "response", side_effect=[
+                    error, io.BytesIO(data)]) as get, patch.object(mirror, "curl_public_read") as curl:
+                self.assertEqual(mirror.snapshot_assets(channel, root), normal)
+                self.assertEqual(get.call_args_list, [call(raw, token=None), call(api, token=None)])
+                curl.assert_not_called()
+        with patch.object(mirror, "response", side_effect=[io.BytesIO(data), TimeoutError(),
+                                                           io.BytesIO(data)]) as get:
+            self.assertEqual(mirror.snapshot_assets({**channel, "history": [ref]}, root), normal * 2)
+            self.assertEqual(get.call_args_list[-1], call(api, token=None))
+        for bad in (data[:-1], data[:-1] + b"!"):
+            for replies in ([io.BytesIO(bad)], [TimeoutError(), io.BytesIO(bad)]):
+                with patch.object(mirror, "response", side_effect=replies) as get:
+                    with self.assertRaisesRegex(ValueError, "Bad immutable metadata"):
+                        mirror.snapshot_assets(channel, root)
+                    self.assertEqual(get.call_count, len(replies))
+        with patch.object(mirror, "response", side_effect=[TimeoutError(), io.BytesIO(data)]):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                mirror.snapshot_assets({**channel, "snapshot": {**ref, "contentHash": self.a}}, root)
+        with patch.object(mirror, "response", side_effect=TimeoutError()) as get:
+            with self.assertRaises(TimeoutError):
+                mirror.read(raw, token="NeverForward")
+            get.assert_called_once_with(raw, token="NeverForward")
+
+    def test_snapshot_api_is_scoped_and_fails_closed(self):
+        name = f"snapshot-{self.a}.json"
+        root = mirror.GITEA + "/raw/commit/" + "a" * 40 + "/"
+        url = root + name
+        for status in (401, 403, 404):
+            with patch.object(mirror, "response", side_effect=urllib.error.HTTPError(
+                    url, status, "not available", {}, None)) as get:
+                with self.assertRaises(urllib.error.HTTPError):
+                    mirror.read(url)
+                get.assert_called_once_with(url, token=None)
+        for other in (root + mirror.CHANNEL, mirror.GH_RAW + "a" * 40 + "/" + name,
+                      mirror.GITEA + "/raw/branch/game-files/" + name, url + "?ref=main",
+                      root + "../" + name, root + "other.json"):
+            with patch.object(mirror, "response", side_effect=TimeoutError()) as get, \
+                    patch.object(mirror, "curl_public_read", return_value=b"other"):
+                self.assertEqual(mirror.read(other), b"other")
+                get.assert_called_once_with(other, token=None)
+        with patch.object(mirror, "response", side_effect=TimeoutError()) as get, \
+                patch.object(mirror, "curl_public_read", side_effect=mirror.MetadataUnavailable()) as curl:
+            with self.assertRaises(mirror.MetadataUnavailable):
+                mirror.read(url, limit=100)
+            self.assertEqual(get.call_count, 2)
+            curl.assert_called_once_with(f"{mirror.GT_API}/raw/{name}?ref=" + "a" * 40, 100, False)
 
     def test_refuses_rollback_and_loss_of_old_catalog_identity(self):
         old = {"version": "2026.12.13-dev.147", "contentHash": self.a}

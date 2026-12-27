@@ -2,10 +2,12 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -27,6 +29,7 @@ BASE_TAG, ADDON_TAG = "dev-channel", "chronicles_addon"
 CHANNEL, INDEX = "manifest-dev-v2.json", "chronicles_addon/index.json"
 HASH = re.compile(r"[0-9a-f]{64}")
 OID = re.compile(r"[0-9a-f]{40}")
+GITEA_SNAPSHOT = re.compile(re.escape(GITEA) + r"/raw/commit/([0-9a-f]{40})/(snapshot-[0-9a-f]{64}\.json)")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
 DEV_VERSION = re.compile(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}-dev\.([1-9][0-9]*)")
 
@@ -71,15 +74,28 @@ def read(url, *, limit=64 * 1024**2, optional=False, token=None):
             return None
         if token or error.code < 500:
             raise
-        data = curl_public_read(url, limit, optional)
-    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        data = retry_public_read(url, limit, optional)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
         if token:
             raise
-        data = curl_public_read(url, limit, optional)
+        data = retry_public_read(url, limit, optional)
     if data is None:
         return None
     need(len(data) <= limit, "Metadata exceeds size limit")
     return data
+
+
+def retry_public_read(url, limit, optional):
+    # Gitea's web raw endpoint can return 502 for large historical snapshots.
+    # Only retry this exact repository and immutable path via its public API.
+    match = GITEA_SNAPSHOT.fullmatch(url)
+    if match and not optional:
+        commit, name = match.groups()
+        print(f"Retrying Gitea snapshot via API: {commit}/{name}", file=sys.stderr)
+        # This URL cannot match GITEA_SNAPSHOT. Size and SHA-256 are checked
+        # by commit_document for both transports before parsing the bytes.
+        return read(f"{GT_API}/raw/{name}?ref={commit}", limit=limit)
+    return curl_public_read(url, limit, optional)
 
 
 def curl_public_read(url, limit, optional):

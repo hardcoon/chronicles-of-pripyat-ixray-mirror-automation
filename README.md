@@ -9,6 +9,12 @@ unchanged. The V2 workflow has no schedule and defaults to planning with
 no Gitea credentials and no writes. Applying uses the shared concurrency
 group and the protected `gitea-production` environment.
 
+If Gitea's web raw endpoint fails with a server or transport error for a
+commit-pinned game snapshot, the mirror retries the same file anonymously
+through the repository API at the same commit. Both routes require the
+advertised byte count and SHA-256. A bad digest, invalid document or HTTP
+4xx stops the check. This does not change the live channel or release assets.
+
 1. Run a plan and inspect the three source/target tips and any missing release
    objects. Git packages, add-on archives, and legacy ZIPs stay in Releases.
 2. Before asking the branch mirror to apply, publish and verify the missing
